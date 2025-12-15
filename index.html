@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Inventory Nexus</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- PapaParse (CSV) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    
+    <!-- SheetJS (Excel) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+
+    <!-- React & Babel -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        /* Custom scrollbar for nicer table viewing */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800 font-sans">
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        // NO FIREBASE IMPORTS NEEDED
+        
+        import { 
+            Upload, FileSpreadsheet, Search, Download, Settings, Trash2, 
+            Plus, Save, CheckCircle, AlertCircle, Database, X, RefreshCw, 
+            ArrowDown, Layers, AlertTriangle 
+        } from "https://esm.sh/lucide-react@0.263.1";
+
+        const { useState, useEffect, useMemo } = React;
+
+        // --- COMPONENTS ---
+
+        const Button = ({ children, onClick, variant = 'primary', className = '', disabled = false, icon: Icon }) => {
+            const baseStyle = "flex items-center justify-center px-4 py-2 rounded-lg font-medium transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-1 disabled:opacity-50 disabled:cursor-not-allowed";
+            const variants = {
+                primary: "bg-blue-600 hover:bg-blue-700 text-white focus:ring-blue-500 shadow-md hover:shadow-lg",
+                secondary: "bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 focus:ring-gray-400 shadow-sm",
+                danger: "bg-red-50 text-red-600 hover:bg-red-100 border border-red-200 focus:ring-red-500",
+                success: "bg-emerald-600 hover:bg-emerald-700 text-white focus:ring-emerald-500 shadow-md"
+            };
+            return (
+                <button onClick={onClick} disabled={disabled} className={`${baseStyle} ${variants[variant]} ${className}`}>
+                    {Icon && <Icon size={18} className="mr-2" />}
+                    {children}
+                </button>
+            );
+        };
+
+        const Card = ({ children, className = '' }) => (
+            <div className={`bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden ${className}`}>
+                {children}
+            </div>
+        );
+
+        // --- MAIN APPLICATION ---
+
+        function InventoryApp() {
+            const [activeTab, setActiveTab] = useState('suppliers');
+            
+            // Persistent Data (LocalStorage)
+            const [savedConfigs, setSavedConfigs] = useState(() => {
+                const saved = localStorage.getItem('nexus_supplier_configs');
+                return saved ? JSON.parse(saved) : [];
+            });
+            
+            // Session Data
+            const [loadedData, setLoadedData] = useState({});
+            
+            // UI State
+            const [isMappingModalOpen, setIsMappingModalOpen] = useState(false);
+            const [currentUpload, setCurrentUpload] = useState(null);
+            const [bulkSearchQuery, setBulkSearchQuery] = useState('');
+            const [searchResults, setSearchResults] = useState([]);
+            const [isProcessing, setIsProcessing] = useState(false);
+            const [notification, setNotification] = useState(null);
+
+            // Save to LocalStorage whenever configs change
+            useEffect(() => {
+                localStorage.setItem('nexus_supplier_configs', JSON.stringify(savedConfigs));
+            }, [savedConfigs]);
+
+            const showNotification = (message, type = 'success') => {
+                setNotification({ message, type });
+                setTimeout(() => setNotification(null), 4000);
+            };
+
+            // 1. File Upload
+            const handleFileUpload = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+
+                const fileExt = file.name.split('.').pop().toLowerCase();
+
+                if (fileExt === 'csv') {
+                    window.Papa.parse(file, {
+                        header: false,
+                        preview: 20,
+                        complete: (results) => {
+                            setCurrentUpload({
+                                file: file,
+                                preview: results.data,
+                                headers: results.data[0] || [],
+                                type: 'csv'
+                            });
+                            setIsMappingModalOpen(true);
+                        },
+                        error: (err) => showNotification(`Error parsing CSV: ${err.message}`, "error")
+                    });
+                } else if (['xlsx', 'xls'].includes(fileExt)) {
+                    const reader = new FileReader();
+                    reader.onload = (evt) => {
+                        try {
+                            const data = new Uint8Array(evt.target.result);
+                            const workbook = window.XLSX.read(data, { type: 'array' });
+                            const sheetNames = workbook.SheetNames;
+                            const firstSheetName = sheetNames[0];
+                            const worksheet = workbook.Sheets[firstSheetName];
+                            const jsonData = window.XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+                            
+                            if (jsonData.length === 0) throw new Error("Sheet is empty");
+
+                            setCurrentUpload({
+                                file: file,
+                                preview: jsonData.slice(0, 20),
+                                headers: jsonData[0] || [],
+                                fullData: jsonData,
+                                type: 'excel',
+                                workbook: workbook,
+                                sheetNames: sheetNames,
+                                currentSheet: firstSheetName
+                            });
+                            setIsMappingModalOpen(true);
+                        } catch (err) {
+                            console.error(err);
+                            showNotification("Failed to parse Excel file", "error");
+                        }
+                    };
+                    reader.readAsArrayBuffer(file);
+                } else {
+                    showNotification("Unsupported file type. Please use CSV or XLSX.", "error");
+                }
+                e.target.value = null;
+            };
+
+            // 2. Handle Sheet Change
+            const handleSheetChange = (sheetName) => {
+                if (!currentUpload || !currentUpload.workbook) return;
+                try {
+                    const workbook = currentUpload.workbook;
+                    const worksheet = workbook.Sheets[sheetName];
+                    const jsonData = window.XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+                    
+                    setCurrentUpload(prev => ({
+                        ...prev,
+                        preview: jsonData.slice(0, 20),
+                        fullData: jsonData,
+                        currentSheet: sheetName,
+                        headers: jsonData[0] || []
+                    }));
+                } catch (err) {
+                    showNotification("Error switching sheet", "error");
+                }
+            };
+
+            // 3. Save Configuration & Process
+            const handleSaveMapping = async (config) => {
+                // Save to LocalStorage (via state)
+                if (config.saveToCloud) {
+                    const newConfig = {
+                        id: Date.now().toString(), // Simple ID generation
+                        name: config.name,
+                        mapping: config.map,
+                        headerRowIndex: config.headerRowIndex,
+                        createdAt: new Date().toISOString()
+                    };
+                    setSavedConfigs(prev => [...prev, newConfig]);
+                    showNotification("Supplier configuration saved locally!");
+                }
+
+                setIsProcessing(true);
+                const sessionId = Date.now().toString();
+
+                const finishImport = (dataRows) => {
+                    setLoadedData(prev => ({
+                        ...prev,
+                        [sessionId]: {
+                            name: config.name,
+                            rows: dataRows,
+                            mapping: config.map,
+                            id: sessionId
+                        }
+                    }));
+                    setIsMappingModalOpen(false);
+                    setCurrentUpload(null);
+                    setIsProcessing(false);
+                    setActiveTab('search'); 
+                    showNotification(`Successfully imported ${dataRows.length} rows from ${config.name}`);
+                };
+
+                if (currentUpload.type === 'excel') {
+                    const startIdx = (config.headerRowIndex || 0) + 1;
+                    const validRows = currentUpload.fullData.slice(startIdx).filter(row => row.length > 0);
+                    finishImport(validRows);
+                } else {
+                    window.Papa.parse(currentUpload.file, {
+                        header: false,
+                        skipEmptyLines: true,
+                        complete: (results) => {
+                            const startIdx = (config.headerRowIndex || 0) + 1;
+                            const data = results.data.slice(startIdx);
+                            finishImport(data);
+                        }
+                    });
+                }
+            };
+
+            // 4. Clear Data
+            const clearAllDatasets = () => {
+                if (window.confirm("Are you sure you want to remove all loaded datasets? This will clear your current session.")) {
+                    setLoadedData({});
+                    setSearchResults([]);
+                    showNotification("All datasets cleared.");
+                }
+            };
+
+            // 5. Delete Config
+            const deleteConfig = (id) => {
+                setSavedConfigs(prev => prev.filter(c => c.id !== id));
+                showNotification("Configuration deleted");
+            };
+
+            const removeLoadedData = (id) => {
+                const newData = { ...loadedData };
+                delete newData[id];
+                setLoadedData(newData);
+            };
+
+            // 6. Bulk Search
+            const handleSearch = () => {
+                if (!bulkSearchQuery.trim()) return;
+
+                const upcsToFind = bulkSearchQuery.split(/[\n,]+/).map(s => s.trim()).filter(s => s);
+
+                const consolidated = upcsToFind.map(upc => {
+                    const resultRow = { upc: upc, itemName: 'N/A', suppliers: {} };
+
+                    Object.values(loadedData).forEach(dataset => {
+                        const { rows, mapping, name } = dataset;
+                        const upcIdx = parseInt(mapping.upcIndex);
+                        
+                        const match = rows.find(row => {
+                            const rawUPC = row[upcIdx];
+                            if (rawUPC === undefined || rawUPC === null) return false;
+                            return rawUPC.toString().trim() === upc;
+                        });
+
+                        if (match) {
+                            if (resultRow.itemName === 'N/A' && mapping.nameIndex !== -1) {
+                                resultRow.itemName = match[mapping.nameIndex];
+                            }
+                            resultRow.suppliers[dataset.id] = {
+                                name: name,
+                                price: mapping.priceIndex !== -1 ? match[mapping.priceIndex] : '',
+                                stock: mapping.stockIndex !== -1 ? match[mapping.stockIndex] : ''
+                            };
+                        } else {
+                           resultRow.suppliers[dataset.id] = { name: name, price: '', stock: '' };
+                        }
+                    });
+                    return resultRow;
+                });
+                setSearchResults(consolidated);
+            };
+
+            // 7. Export
+            const handleExport = () => {
+                if (searchResults.length === 0) return;
+                const loadedSuppliers = Object.values(loadedData);
+                let csvContent = "UPC,Item Name";
+                
+                loadedSuppliers.forEach(ds => { csvContent += `,${ds.name} Price,${ds.name} Stock`; });
+                csvContent += "\n";
+
+                const escapeCsv = (val) => {
+                    if (val === undefined || val === null) return '';
+                    const str = String(val);
+                    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+                        return `"${str.replace(/"/g, '""')}"`;
+                    }
+                    return str;
+                };
+
+                const formatUpcForExcel = (val) => {
+                    if (!val) return '';
+                    return `="${String(val).trim().replace(/"/g, '""')}"`;
+                };
+
+                searchResults.forEach(item => {
+                    let row = `${formatUpcForExcel(item.upc)},${escapeCsv(item.itemName)}`;
+                    loadedSuppliers.forEach(ds => {
+                        const suppData = item.suppliers[ds.id];
+                        row += `,${escapeCsv(suppData?.price)},${escapeCsv(suppData?.stock)}`;
+                    });
+                    csvContent += row + "\n";
+                });
+
+                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                const link = document.createElement("a");
+                const url = URL.createObjectURL(blob);
+                link.setAttribute("href", url);
+                link.setAttribute("download", `consolidated_inventory_${new Date().toISOString().slice(0,10)}.csv`);
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            };
+
+            return (
+                <div className="min-h-screen bg-gray-50">
+                    {/* Header */}
+                    <header className="bg-white border-b border-gray-200 sticky top-0 z-20">
+                        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+                            <div className="flex items-center space-x-3">
+                                <img src="https://i.imgur.com/GQya5pg.png" alt="Logo" className="h-10 w-auto" />
+                                <div>
+                                    <h1 className="text-xl font-bold text-gray-900">Inventory Nexus</h1>
+                                    <p className="text-xs text-gray-500 hidden sm:block">Upload. Map. Consolidate.</p>
+                                </div>
+                            </div>
+                            
+                            <nav className="flex space-x-1 bg-gray-100 p-1 rounded-lg">
+                                {[
+                                    { id: 'suppliers', label: 'Suppliers', icon: Settings },
+                                    { id: 'upload', label: 'Upload Data', icon: Upload },
+                                    { id: 'search', label: 'Consolidate', icon: Search },
+                                ].map(tab => (
+                                    <button
+                                        key={tab.id}
+                                        onClick={() => setActiveTab(tab.id)}
+                                        className={`flex items-center px-4 py-2 rounded-md text-sm font-medium transition-all ${
+                                            activeTab === tab.id ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'
+                                        }`}
+                                    >
+                                        <tab.icon size={16} className="mr-2" />
+                                        {tab.label}
+                                    </button>
+                                ))}
+                            </nav>
+                        </div>
+                    </header>
+
+                    {/* Main Content */}
+                    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+                        {notification && (
+                            <div className={`fixed bottom-4 right-4 px-6 py-3 rounded-lg shadow-lg text-white transform transition-all flex items-center z-50 ${
+                                notification.type === 'error' ? 'bg-red-600' : 'bg-green-600'
+                            }`}>
+                                {notification.type === 'error' ? <AlertCircle size={20} className="mr-2" /> : <CheckCircle size={20} className="mr-2" />}
+                                {notification.message}
+                            </div>
+                        )}
+
+                        {activeTab === 'suppliers' && (
+                            <div className="space-y-6">
+                                <div className="flex justify-between items-end">
+                                    <div>
+                                        <h2 className="text-2xl font-bold text-gray-900">Saved Supplier Maps</h2>
+                                        <p className="text-gray-500 mt-1">Manage your saved column mappings (Saved locally in browser).</p>
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                                    {savedConfigs.length === 0 ? (
+                                        <div className="col-span-full py-12 text-center bg-white rounded-xl border border-dashed border-gray-300">
+                                            <FileSpreadsheet className="mx-auto h-12 w-12 text-gray-400" />
+                                            <h3 className="mt-2 text-sm font-medium text-gray-900">No saved configurations</h3>
+                                            <p className="mt-1 text-sm text-gray-500">Upload a file in the "Upload Data" tab to create your first mapping.</p>
+                                        </div>
+                                    ) : (
+                                        savedConfigs.map(config => (
+                                            <Card key={config.id} className="p-6">
+                                                <div className="flex justify-between items-start">
+                                                    <div className="bg-blue-100 text-blue-700 p-2 rounded-lg mb-4">
+                                                        <Settings size={20} />
+                                                    </div>
+                                                    <button onClick={() => deleteConfig(config.id)} className="text-gray-400 hover:text-red-500 transition-colors">
+                                                        <Trash2 size={18} />
+                                                    </button>
+                                                </div>
+                                                <h3 className="text-lg font-bold text-gray-900">{config.name}</h3>
+                                                <div className="mt-4 space-y-2 text-sm text-gray-600">
+                                                    <div className="flex justify-between border-b border-gray-100 pb-1">
+                                                        <span>Header Row:</span>
+                                                        <span className="font-mono bg-gray-100 px-1 rounded">Row {(config.headerRowIndex || 0) + 1}</span>
+                                                    </div>
+                                                    <div className="flex justify-between border-b border-gray-100 pb-1">
+                                                        <span>UPC Column:</span>
+                                                        <span className="font-mono bg-gray-100 px-1 rounded">{config.mapping?.upcIndex}</span>
+                                                    </div>
+                                                </div>
+                                            </Card>
+                                        ))
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        {activeTab === 'upload' && (
+                            <div className="space-y-8">
+                                <div className="bg-gradient-to-r from-blue-600 to-indigo-700 rounded-2xl p-8 text-white shadow-xl">
+                                    <h2 className="text-3xl font-bold mb-4">Import Inventory</h2>
+                                    <p className="text-blue-100 max-w-2xl mb-8">
+                                        Upload inventory files. Supports standard CSVs and Excel (.xlsx) files (including multi-tab).
+                                    </p>
+                                    <label className="cursor-pointer">
+                                        <input type="file" accept=".csv, .xlsx, .xls" className="hidden" onChange={handleFileUpload} />
+                                        <div className="bg-white text-blue-700 px-6 py-3 rounded-lg font-bold shadow hover:bg-blue-50 transition-colors inline-flex items-center">
+                                            <Upload className="mr-2" size={20} />
+                                            Select File
+                                        </div>
+                                    </label>
+                                </div>
+
+                                <div>
+                                    <div className="flex justify-between items-center mb-4">
+                                        <h3 className="text-lg font-bold text-gray-900 flex items-center">
+                                            <Database className="mr-2" size={20} />
+                                            Active Datasets ({Object.keys(loadedData).length})
+                                        </h3>
+                                        {Object.keys(loadedData).length > 0 && (
+                                            <button onClick={clearAllDatasets} className="text-sm text-red-600 hover:text-red-800 flex items-center font-medium bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded-lg border border-red-200">
+                                                <RefreshCw size={14} className="mr-1.5" />
+                                                Clear All
+                                            </button>
+                                        )}
+                                    </div>
+                                    
+                                    {Object.keys(loadedData).length === 0 ? (
+                                        <div className="bg-white p-8 rounded-xl border border-gray-200 text-center text-gray-500">
+                                            No data loaded yet. Upload a file above to get started.
+                                        </div>
+                                    ) : (
+                                        <div className="grid gap-4">
+                                            {Object.values(loadedData).map(ds => (
+                                                <div key={ds.id} className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center justify-between">
+                                                    <div className="flex items-center">
+                                                        <div className="bg-green-100 text-green-700 p-2 rounded-full mr-4"><CheckCircle size={20} /></div>
+                                                        <div>
+                                                            <h4 className="font-bold text-gray-900">{ds.name}</h4>
+                                                            <p className="text-sm text-gray-500">{ds.rows.length} rows loaded</p>
+                                                        </div>
+                                                    </div>
+                                                    <button onClick={() => removeLoadedData(ds.id)} className="p-2 text-gray-400 hover:text-red-500"><X size={20} /></button>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        {activeTab === 'search' && (
+                            <div className="space-y-6 h-full flex flex-col">
+                                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                                    <div className="lg:col-span-3 space-y-4">
+                                        <Card className="p-4 h-full flex flex-col">
+                                            <h3 className="font-bold text-gray-900 mb-2">Bulk UPC Search</h3>
+                                            <p className="text-xs text-gray-500 mb-4">Paste UPCs below (one per line)</p>
+                                            <textarea
+                                                className="flex-1 w-full border border-gray-300 rounded-lg p-3 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:border-transparent mb-4 resize-none min-h-[300px]"
+                                                placeholder="123456789&#10;987654321&#10;..."
+                                                value={bulkSearchQuery}
+                                                onChange={(e) => setBulkSearchQuery(e.target.value)}
+                                            />
+                                            <Button onClick={handleSearch} icon={Search} className="w-full">Consolidate</Button>
+                                        </Card>
+                                    </div>
+
+                                    <div className="lg:col-span-9">
+                                        <Card className="h-full flex flex-col min-h-[500px]">
+                                            <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-gray-50">
+                                                <div>
+                                                    <h3 className="font-bold text-gray-900">Results</h3>
+                                                    <p className="text-xs text-gray-500">{searchResults.length} items found</p>
+                                                </div>
+                                                {searchResults.length > 0 && (
+                                                    <Button variant="success" icon={Download} onClick={handleExport} className="text-sm py-1.5">Export CSV</Button>
+                                                )}
+                                            </div>
+
+                                            <div className="flex-1 overflow-auto p-0">
+                                                {searchResults.length === 0 ? (
+                                                    <div className="h-full flex flex-col items-center justify-center text-gray-400">
+                                                        <Search size={48} className="mb-4 opacity-20" />
+                                                        <p>Enter UPCs and click Consolidate to see results</p>
+                                                    </div>
+                                                ) : (
+                                                    <table className="w-full text-sm text-left">
+                                                        <thead className="bg-gray-50 text-gray-500 font-medium sticky top-0 shadow-sm z-10">
+                                                            <tr>
+                                                                <th className="px-4 py-3 border-b">UPC</th>
+                                                                <th className="px-4 py-3 border-b">Item Name</th>
+                                                                {Object.values(loadedData).map(ds => (
+                                                                    <th key={ds.id} className="px-4 py-3 border-b border-l bg-blue-50 text-blue-700 text-center" colSpan={2}>{ds.name}</th>
+                                                                ))}
+                                                            </tr>
+                                                            <tr>
+                                                                <th className="border-b"></th><th className="border-b"></th>
+                                                                {Object.values(loadedData).map(ds => (
+                                                                    <React.Fragment key={ds.id}>
+                                                                        <th className="px-2 py-1 text-xs text-gray-400 border-b border-l text-right">Price</th>
+                                                                        <th className="px-2 py-1 text-xs text-gray-400 border-b text-right">Stock</th>
+                                                                    </React.Fragment>
+                                                                ))}
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody className="divide-y divide-gray-100">
+                                                            {searchResults.map((item, idx) => (
+                                                                <tr key={idx} className="hover:bg-gray-50">
+                                                                    <td className="px-4 py-3 font-mono text-gray-600">{item.upc}</td>
+                                                                    <td className="px-4 py-3 font-medium text-gray-900 truncate max-w-xs" title={item.itemName}>{item.itemName}</td>
+                                                                    {Object.values(loadedData).map(ds => {
+                                                                        const sup = item.suppliers[ds.id];
+                                                                        const stockVal = sup.stock ? parseInt(String(sup.stock).replace(/,/g, '')) : 0;
+                                                                        return (
+                                                                            <React.Fragment key={ds.id}>
+                                                                                <td className="px-4 py-3 border-l text-right font-mono">{sup.price ? `$${sup.price}` : ''}</td>
+                                                                                <td className={`px-4 py-3 text-right font-mono ${stockVal > 0 ? 'text-green-600 font-bold' : ''}`}>{sup.stock ? sup.stock : ''}</td>
+                                                                            </React.Fragment>
+                                                                        );
+                                                                    })}
+                                                                </tr>
+                                                            ))}
+                                                        </tbody>
+                                                    </table>
+                                                )}
+                                            </div>
+                                        </Card>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </main>
+
+                    {isMappingModalOpen && currentUpload && (
+                        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                            <MappingWizard 
+                                uploadState={currentUpload}
+                                onSheetChange={handleSheetChange}
+                                savedConfigs={savedConfigs}
+                                onClose={() => setIsMappingModalOpen(false)}
+                                onSave={handleSaveMapping}
+                            />
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        // --- SUB-COMPONENT: Mapping Wizard ---
+        function MappingWizard({ uploadState, onSheetChange, savedConfigs, onClose, onSave }) {
+            const { preview: previewData, sheetNames, currentSheet } = uploadState;
+            const [supplierName, setSupplierName] = useState('');
+            const [selectedPreset, setSelectedPreset] = useState('');
+            const [headerRowIndex, setHeaderRowIndex] = useState(0); 
+            const [mapping, setMapping] = useState({ upcIndex: -1, nameIndex: -1, priceIndex: -1, stockIndex: -1 });
+            const [saveToCloud, setSaveToCloud] = useState(true);
+
+            useEffect(() => setHeaderRowIndex(0), [currentSheet]);
+
+            const getColLetter = (i) => String.fromCharCode(65 + i);
+            const headers = useMemo(() => previewData[headerRowIndex] || [], [previewData, headerRowIndex]);
+
+            const handleApplyPreset = (e) => {
+                const presetId = e.target.value;
+                setSelectedPreset(presetId);
+                if (presetId) {
+                    const config = savedConfigs.find(c => c.id === presetId);
+                    if (config) {
+                        setSupplierName(config.name);
+                        setMapping(config.mapping);
+                        setHeaderRowIndex(config.headerRowIndex || 0); 
+                        setSaveToCloud(false); 
+                    }
+                }
+            };
+
+            const isMappingValid = supplierName && mapping.upcIndex !== -1;
+
+            return (
+                <Card className="w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col shadow-2xl">
+                    <div className="bg-gray-50 border-b border-gray-100 p-4 flex justify-between items-center">
+                        <h3 className="font-bold text-lg text-gray-900">Map Columns</h3>
+                        <button onClick={onClose} className="text-gray-400 hover:text-gray-600"><X size={24} /></button>
+                    </div>
+
+                    <div className="p-6 overflow-y-auto flex-1 space-y-6">
+                        {sheetNames && sheetNames.length > 1 && (
+                            <div className="bg-orange-50 border border-orange-100 p-4 rounded-xl">
+                                <div className="flex items-center space-x-2 mb-2">
+                                    <Layers className="text-orange-600 h-4 w-4" />
+                                    <label className="block text-sm font-bold text-gray-700">Select Worksheet</label>
+                                </div>
+                                <select 
+                                    className="w-full border border-gray-300 rounded-lg p-2.5 text-sm"
+                                    value={currentSheet}
+                                    onChange={(e) => onSheetChange(e.target.value)}
+                                >
+                                    {sheetNames.map(name => <option key={name} value={name}>{name}</option>)}
+                                </select>
+                            </div>
+                        )}
+
+                        <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-100">
+                            <label className="block text-sm font-bold text-gray-700 mb-2">1. Supplier Identity</label>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <select className="w-full border border-gray-300 rounded-lg p-2.5 text-sm" value={selectedPreset} onChange={handleApplyPreset}>
+                                        <option value="">-- New Supplier --</option>
+                                        {savedConfigs.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                                    </select>
+                                </div>
+                                <div>
+                                    <input type="text" placeholder="Supplier Name" className="w-full border border-gray-300 rounded-lg p-2.5 text-sm" value={supplierName} onChange={(e) => setSupplierName(e.target.value)} />
+                                </div>
+                            </div>
+                        </div>
+
+                        <div>
+                            <div className="flex justify-between items-center mb-2">
+                                <label className="block text-sm font-bold text-gray-700">2. Select Header Row</label>
+                                <div className="flex items-center space-x-2">
+                                    <span className="text-xs text-gray-500">Row:</span>
+                                    <input type="number" min="1" max="20" className="w-16 border border-gray-300 rounded-lg p-1 text-center text-sm font-mono" value={headerRowIndex + 1} onChange={(e) => {
+                                        const val = parseInt(e.target.value) - 1;
+                                        if (val >= 0 && val < previewData.length) setHeaderRowIndex(val);
+                                    }} />
+                                </div>
+                            </div>
+                            <div className="bg-gray-50 border border-gray-200 rounded-lg p-0 overflow-x-auto mb-4 relative max-h-48">
+                                <table className="w-full text-xs text-left border-collapse">
+                                    <tbody>
+                                        {previewData.map((row, rIdx) => {
+                                            const isHeader = rIdx === headerRowIndex;
+                                            return (
+                                                <tr key={rIdx} className={`${isHeader ? 'bg-blue-100 border-l-4 border-l-blue-600 font-bold text-blue-900' : 'opacity-70'} cursor-pointer hover:bg-gray-100`} onClick={() => setHeaderRowIndex(rIdx)}>
+                                                    <td className="p-2 border-b border-r border-gray-200 w-10 text-center font-mono text-gray-400">{rIdx + 1}</td>
+                                                    {row.slice(0, 8).map((cell, cIdx) => (
+                                                        <td key={cIdx} className="p-2 border-b border-gray-200 truncate max-w-[120px]" title={cell}>{cell}</td>
+                                                    ))}
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label className="block text-sm font-bold text-gray-700 mb-2">3. Match Columns</label>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                {[
+                                    { label: 'UPC / Barcode', key: 'upcIndex', req: true },
+                                    { label: 'Product Name', key: 'nameIndex', req: false },
+                                    { label: 'Price (Cost)', key: 'priceIndex', req: false },
+                                    { label: 'Inventory Qty', key: 'stockIndex', req: false },
+                                ].map(field => (
+                                    <div key={field.key}>
+                                        <label className="block text-xs font-semibold text-gray-600 mb-1">{field.label} {field.req && <span className="text-red-500">*</span>}</label>
+                                        <select className={`w-full border rounded-lg p-2 text-sm ${mapping[field.key] === -1 && field.req ? 'border-red-300 bg-red-50' : 'border-gray-300'}`} value={mapping[field.key]} onChange={(e) => setMapping({...mapping, [field.key]: e.target.value})}>
+                                            <option value="-1">-- Select Column --</option>
+                                            {headers.map((h, i) => (
+                                                <option key={i} value={i}>Col {getColLetter(i)}: {h ? String(h).substring(0, 30) : '(Empty)'}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className="flex items-center">
+                            <input type="checkbox" id="saveConfig" checked={saveToCloud} onChange={(e) => setSaveToCloud(e.target.checked)} className="rounded border-gray-300 text-blue-600" />
+                            <label htmlFor="saveConfig" className="ml-2 text-sm text-gray-700">Save this mapping for future use</label>
+                        </div>
+                    </div>
+
+                    <div className="p-4 border-t border-gray-100 bg-gray-50 flex justify-end space-x-3">
+                        <Button variant="secondary" onClick={onClose}>Cancel</Button>
+                        <Button disabled={!isMappingValid} onClick={() => onSave({ name: supplierName, map: mapping, saveToCloud, headerRowIndex })}>Import Data</Button>
+                    </div>
+                </Card>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<InventoryApp />);
+    </script>
+</body>
+</html>
