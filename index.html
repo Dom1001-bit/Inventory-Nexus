@@ -70,14 +70,22 @@
         function InventoryApp() {
             const [activeTab, setActiveTab] = useState('suppliers');
             
-            // Persistent Data (LocalStorage)
+            // Persistent Data (LocalStorage) - Configs
             const [savedConfigs, setSavedConfigs] = useState(() => {
                 const saved = localStorage.getItem('nexus_supplier_configs');
                 return saved ? JSON.parse(saved) : [];
             });
             
-            // Session Data
-            const [loadedData, setLoadedData] = useState({});
+            // Persistent Data (LocalStorage) - Active Datasets
+            const [loadedData, setLoadedData] = useState(() => {
+                try {
+                    const saved = localStorage.getItem('nexus_loaded_data');
+                    return saved ? JSON.parse(saved) : {};
+                } catch (e) {
+                    console.error("Failed to load saved data", e);
+                    return {};
+                }
+            });
             
             // UI State
             const [isMappingModalOpen, setIsMappingModalOpen] = useState(false);
@@ -87,10 +95,24 @@
             const [isProcessing, setIsProcessing] = useState(false);
             const [notification, setNotification] = useState(null);
 
-            // Save to LocalStorage whenever configs change
+            // Save Configs to LocalStorage
             useEffect(() => {
                 localStorage.setItem('nexus_supplier_configs', JSON.stringify(savedConfigs));
             }, [savedConfigs]);
+
+            // Save Active Datasets to LocalStorage
+            useEffect(() => {
+                try {
+                    localStorage.setItem('nexus_loaded_data', JSON.stringify(loadedData));
+                } catch (e) {
+                    // Handle quota exceeded error (Local Storage is usually limited to ~5MB)
+                    if (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED') {
+                        showNotification("Warning: Data is too large to save for next session.", "error");
+                    } else {
+                        console.error("Storage error", e);
+                    }
+                }
+            }, [loadedData]);
 
             const showNotification = (message, type = 'success') => {
                 setNotification({ message, type });
@@ -229,7 +251,7 @@
 
             // 4. Clear Data
             const clearAllDatasets = () => {
-                if (window.confirm("Are you sure you want to remove all loaded datasets? This will clear your current session.")) {
+                if (window.confirm("Are you sure you want to remove all loaded datasets?")) {
                     setLoadedData({});
                     setSearchResults([]);
                     showNotification("All datasets cleared.");
