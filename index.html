@@ -17,7 +17,8 @@
     <!-- React & Babel -->
     <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
     <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
-    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- FIX: Pin Babel version to 7.23.8 to fix "esmodules target" error -->
+    <script src="https://unpkg.com/@babel/standalone@7.23.8/babel.min.js"></script>
 
     <style>
         /* Custom scrollbar for nicer table viewing */
@@ -730,4 +731,4 @@
         root.render(<InventoryApp />);
     </script>
 </body>
-</html>
+</html>"
